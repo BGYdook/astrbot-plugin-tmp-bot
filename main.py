@@ -21,7 +21,7 @@ from .features.violations import ViolationsMixin
 from .features.vtc import VtcMixin
 
 
-@register("tmp-bot", "BGYdook", "欧卡2TMP查询插件", "2.0.0", "https://github.com/BGYdook/astrbot-plugin-tmp-bot")
+@register("tmp-bot", "BGYdook", "欧卡2TMP查询插件", "2.0.1", "https://github.com/BGYdook/astrbot-plugin-tmp-bot")
 class TmpBotPlugin(
     LifecycleMixin,
     AvatarMixin,

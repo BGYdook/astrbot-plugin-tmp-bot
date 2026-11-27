@@ -67,6 +67,20 @@ class UpdateMixin:
             excludes.add(item)
         return excludes
 
+    def _parse_tmp_update_includes(self) -> set:
+        """解析仅接收更新通知的群号；留空时不启用白名单。"""
+        raw = self._cfg_str('tmp_update_include_groups', '')
+        raw = re.sub(r"#[^\n]*", "", raw)
+        includes = set()
+        for chunk in re.split(r"[,，;；\s]+", raw):
+            item = chunk.strip()
+            if not item or item.startswith('#'):
+                continue
+            if item.startswith('群') and item[1:].isdigit():
+                item = item[1:]
+            includes.add(item)
+        return includes
+
     @staticmethod
     def _tmp_update_origin_group_id(origin: str) -> str:
         parts = str(origin).split(':')
@@ -310,6 +324,25 @@ class UpdateMixin:
         candidates.add('*')
         return bool(candidates & excludes)
 
+    def _is_tmp_update_group_included(
+        self,
+        origin: str,
+        info: Dict[str, str],
+        includes: set,
+    ) -> bool:
+        """白名单留空时允许所有群；填写后仅允许命中的群。"""
+        if not includes:
+            return True
+        group_id = str(info.get('group_id') or '')
+        platform_id = str(info.get('platform_id') or origin.split(':', 1)[0])
+        candidates = {origin, group_id, '*'}
+        if platform_id and group_id:
+            candidates.add(f"{platform_id}:GroupMessage:{group_id}")
+            candidates.add(f"{platform_id}:{group_id}")
+        if platform_id:
+            candidates.add(f"{platform_id}:*")
+        return bool(candidates & includes)
+
     async def _fetch_tmp_plugin_version(self) -> Optional[Dict[str, Any]]:
         if not self.session:
             return None
@@ -486,20 +519,25 @@ class UpdateMixin:
 
         all_groups = await self._discover_tmp_update_groups()
         excludes = self._parse_tmp_update_excludes()
+        includes = self._parse_tmp_update_includes()
 
         groups_by_key: Dict[str, Tuple[str, Dict[str, str]]] = {}
         excluded_keys = set()
+        included_keys = set()
         for origin, info in all_groups.items():
             group_key = self._tmp_update_group_key(origin, info)
             groups_by_key.setdefault(group_key, (origin, info))
             if self._is_tmp_update_group_excluded(origin, info, excludes):
                 excluded_keys.add(group_key)
+            if self._is_tmp_update_group_included(origin, info, includes):
+                included_keys.add(group_key)
 
         targets: List[Tuple[str, Dict[str, str]]] = []
-        excluded_count = len(excluded_keys)
+        blocked_keys = excluded_keys | (set(groups_by_key) - included_keys)
+        blocked_count = len(blocked_keys)
         skipped_count = 0
         for group_key, (origin, info) in groups_by_key.items():
-            if group_key in excluded_keys:
+            if group_key in blocked_keys:
                 continue
             if group_key in notified_set:
                 skipped_count += 1
@@ -512,7 +550,7 @@ class UpdateMixin:
                 return
             logger.info(
                 "联机插件更新通知无需发送："
-                f"已发送 {skipped_count} 个群，已排除 {excluded_count} 个群"
+                f"已发送 {skipped_count} 个群，已过滤 {blocked_count} 个群"
             )
             self._tmp_update_state['pending'] = None
             self._save_tmp_update_state()
@@ -534,7 +572,7 @@ class UpdateMixin:
 
         logger.info(
             "开始推送联机插件更新通知："
-            f"目标 {len(targets)} 个群，已排除 {excluded_count} 个群，"
+            f"目标 {len(targets)} 个群，已过滤 {blocked_count} 个群，"
             f"版本 {snapshot.get('name') or '未知'}"
         )
 

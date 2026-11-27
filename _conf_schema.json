@@ -77,6 +77,12 @@
     "title": "不接收更新通知的群号",
     "description": "填写群号，多个用逗号、空格或换行分隔，这些群不会收到自动更新通知。留空表示推送到所有受支持的群（Discord 频道除外），填写 * 可屏蔽全部群。"
   },
+  "tmp_update_include_groups": {
+    "type": "string",
+    "default": "",
+    "title": "仅向指定群推送更新通知",
+    "description": "填写后仅向匹配的群号推送，多个用逗号、空格或换行分隔；也可填写平台ID:群号。留空表示不限制群，填写 * 表示所有群。可与排除群配置一起使用。"
+  },
   "tmp_update_notify_first_run": {
     "type": "bool",
     "default": false,

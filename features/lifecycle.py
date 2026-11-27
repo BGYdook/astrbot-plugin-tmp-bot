@@ -147,7 +147,7 @@ class LifecycleMixin:
         # 使用 IPv4 优先的连接器，并允许读取环境代理设置（与浏览器/系统行为更一致）
         connector = aiohttp.TCPConnector(family=socket.AF_INET)
         self.session = aiohttp.ClientSession(
-            headers={'User-Agent': 'astrBot-TMP-Plugin/v2.0.0'},
+            headers={'User-Agent': 'astrBot-TMP-Plugin/v2.0.1'},
             timeout=aiohttp.ClientTimeout(total=timeout_sec),
             connector=connector,
             trust_env=True

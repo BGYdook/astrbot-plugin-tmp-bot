@@ -216,6 +216,41 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         await self.plugin._check_tmp_plugin_update()
         self.plugin.context.send_message.assert_not_awaited()
 
+    async def test_update_include_list_sends_only_to_matching_groups(self):
+        self.prepare_update_notifications({
+            'qq:GroupMessage:user1_allowed': {'group_id': 'allowed'},
+            'qq:GroupMessage:blocked': {'group_id': 'blocked'},
+            'other:GroupMessage:allowed': {'group_id': 'allowed'},
+        })
+        self.plugin.config['tmp_update_include_groups'] = 'allowed'
+        await self.plugin._check_tmp_plugin_update()
+        self.assertEqual(self.plugin.context.send_message.await_count, 2)
+        self.assertEqual(
+            {call.args[0] for call in self.plugin.context.send_message.await_args_list},
+            {'qq:GroupMessage:user1_allowed', 'other:GroupMessage:allowed'},
+        )
+
+    async def test_update_include_list_supports_platform_and_wildcard_and_exclusions(self):
+        groups = {
+            'qq:GroupMessage:first': {'group_id': 'first'},
+            'qq:GroupMessage:second': {'group_id': 'second'},
+            'other:GroupMessage:first': {'group_id': 'first'},
+        }
+        for includes, excludes, expected in (
+            ('qq:*', '', {'qq:GroupMessage:first', 'qq:GroupMessage:second'}),
+            ('*', 'first', {'qq:GroupMessage:second'}),
+            ('', '', set(groups)),
+        ):
+            with self.subTest(includes=includes, excludes=excludes):
+                self.prepare_update_notifications(groups)
+                self.plugin.config['tmp_update_include_groups'] = includes
+                self.plugin.config['tmp_update_exclude_groups'] = excludes
+                await self.plugin._check_tmp_plugin_update()
+                self.assertEqual(
+                    {call.args[0] for call in self.plugin.context.send_message.await_args_list},
+                    expected,
+                )
+
     async def test_update_baseline_is_silent_and_later_update_notifies_again(self):
         self.prepare_update_notifications({
             'qq:GroupMessage:group': {'group_id': 'group'},
@@ -229,6 +264,76 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         }
         await self.plugin._check_tmp_plugin_update()
         self.plugin.context.send_message.assert_awaited_once()
+
+    async def test_update_uses_v1_plain_text_notification(self):
+        self.prepare_update_notifications({
+            'qq:GroupMessage:group': {'group_id': 'group'},
+        })
+        expected = (
+            '检测到联机插件有更新!\n'
+            '联机插件版本: 0.7.13.1\n'
+            '支持欧卡版本: 1.62.3.3s\n'
+            '支持美卡版本: 1.62.2.2s\n'
+            '-----------------------------\n'
+            '📊 官方Steam版本: 1.62.3.3s\n'
+            '🎮 欧卡兼容: ✅\n'
+            '🎮 美卡兼容: ✅'
+        )
+        with patch(f'{PACKAGE_NAME}.features.updates.MessageEventResult') as message_type:
+            await self.plugin._check_tmp_plugin_update()
+        message_type.return_value.message.assert_called_once_with(expected)
+        self.plugin.context.send_message.assert_awaited_once_with(
+            'qq:GroupMessage:group', message_type.return_value.message.return_value,
+        )
+
+    async def test_update_first_run_option_notifies_once_across_reload(self):
+        self.prepare_update_notifications({
+            'qq:GroupMessage:group': {'group_id': 'group'},
+        })
+        self.plugin.config['tmp_update_notify_first_run'] = True
+        self.plugin._tmp_update_state = {}
+        await self.plugin._check_tmp_plugin_update()
+        self.plugin.context.send_message.assert_awaited_once()
+        self.plugin._load_tmp_update_state()
+        await self.plugin._check_tmp_plugin_update()
+        self.plugin.context.send_message.assert_awaited_once()
+
+    async def test_update_only_tmp_and_supported_game_changes_trigger_v1_push(self):
+        self.prepare_update_notifications({
+            'qq:GroupMessage:group': {'group_id': 'group'},
+        })
+        self.plugin._tmp_update_state = {}
+        await self.plugin._check_tmp_plugin_update()
+        snapshot = dict(await self.plugin._fetch_tmp_plugin_version())
+        snapshot.update({'official': {'ets2': '1.63.0s'}, 'api_time': 'new time'})
+        self.plugin._fetch_tmp_plugin_version.return_value = snapshot
+        await self.plugin._check_tmp_plugin_update()
+        self.plugin.context.send_message.assert_not_awaited()
+
+        for game, version in (('ets2', '1.63.0s'), ('ats', '1.63.1s')):
+            snapshot = dict(snapshot, **{game: version})
+            self.plugin._fetch_tmp_plugin_version.return_value = snapshot
+            await self.plugin._check_tmp_plugin_update()
+        self.assertEqual(self.plugin.context.send_message.await_count, 2)
+
+    async def test_update_v1_onebot_group_list_replaces_old_sessions(self):
+        self.prepare_update_notifications({
+            'qq:GroupMessage:user1_group': {'group_id': 'group'},
+            'qq:GroupMessage:user2_group': {'group_id': 'group'},
+            'qq:GroupMessage:left': {'group_id': 'left'},
+            'discord:GroupMessage:channel': {'group_id': 'channel'},
+        })
+        bot = SimpleNamespace(call_action=AsyncMock(return_value=[
+            {'group_id': 'group', 'group_name': '当前群'},
+        ]))
+        self.plugin.context.platform_manager.get_insts = lambda: [
+            SimpleNamespace(meta=lambda: SimpleNamespace(id='qq', name='aiocqhttp'), bot=bot),
+            SimpleNamespace(meta=lambda: SimpleNamespace(id='discord', name='discord')),
+        ]
+        await self.plugin._check_tmp_plugin_update()
+        bot.call_action.assert_awaited_once_with(action='get_group_list')
+        self.plugin.context.send_message.assert_awaited_once()
+        self.assertEqual(self.plugin.context.send_message.await_args.args[0], 'qq:GroupMessage:group')
 
     async def test_city_tables_load_and_existing_binding_format_remains_readable(self):
         self.assertEqual(self.plugin.CITY_MAP_EN_TO_CN.get("cologne"), "科隆")
