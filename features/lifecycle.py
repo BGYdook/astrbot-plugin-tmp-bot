@@ -73,6 +73,8 @@ class LifecycleMixin:
         self._tmp_update_groups: Dict[str, Dict[str, str]] = {}
         self._tmp_update_task: Optional[asyncio.Task] = None
         self._tmp_update_check_lock = asyncio.Lock()
+        self._tmp_update_rate_limited: set[str] = set()
+        self._tmp_update_notify_attempts = 0
 
     def _cfg_bool(self, key: str, default: bool) -> bool:
         v = self.config.get(key, default)
@@ -143,6 +145,9 @@ class LifecycleMixin:
     async def initialize(self):
         if self.session is not None and not self.session.closed:
             return
+        await self._stop_previous_tmp_update_task()
+        if self.session is not None and not self.session.closed:
+            return
         timeout_sec = max(1, self._cfg_int('api_timeout_seconds', 10))
         connector = aiohttp.TCPConnector(family=socket.AF_INET)
         self.session = aiohttp.ClientSession(
@@ -158,19 +163,21 @@ class LifecycleMixin:
 
     async def terminate(self):
         """插件卸载时的清理工作：停止后台任务、保存状态并关闭HTTP会话。"""
+        session = self.session
         update_task = self._tmp_update_task
         self._tmp_update_task = None
+        tasks, task_key = self._tmp_update_task_slot()
         try:
             if update_task is not None:
-                update_task.cancel()
-                try:
-                    await update_task
-                except asyncio.CancelledError:
-                    pass
-            if self._tmp_update_state or self._tmp_update_groups:
+                await self._cancel_tmp_update_task(update_task)
+            owns_state = self.session is not None and tasks.get(task_key) is update_task
+            if owns_state and (self._tmp_update_state or self._tmp_update_groups):
                 self._save_tmp_update_state()
         finally:
-            if self.session is not None:
-                await self.session.close()
+            if update_task is not None and tasks.get(task_key) is update_task:
+                tasks.pop(task_key)
+            if session is not None:
+                await session.close()
+            if self.session is session:
                 self.session = None
         logger.info("TMP Bot 插件已卸载")

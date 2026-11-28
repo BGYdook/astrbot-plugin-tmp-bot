@@ -45,6 +45,10 @@ class TmpBotPlugin(
 ):
     """TruckersMP commands for AstrBot."""
 
+    async def terminate(self):
+        # AstrBot 4.29 checks the registered class dictionary for this hook.
+        await super().terminate()
+
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def _on_any_message_dispatch(self, event: AstrMessageEvent):
         self._remember_tmp_update_group(event)

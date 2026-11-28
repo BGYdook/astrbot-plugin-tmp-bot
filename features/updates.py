@@ -9,6 +9,14 @@ import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+try:
+    from botpy.errors import SequenceNumberError as QQRateLimitError
+except ImportError:
+    QQ_RATE_LIMIT_ERRORS: tuple[type[Exception], ...] = ()
+else:
+    # qq-botpy maps HTTP 429 to SequenceNumberError.
+    QQ_RATE_LIMIT_ERRORS = (QQRateLimitError,)
+
 from .shared import read_json
 from .astrbot_compat import AstrMessageEvent, MessageEventResult, logger
 
@@ -154,6 +162,8 @@ class UpdateMixin:
     def _load_tmp_update_state(self) -> None:
         self._tmp_update_state = {}
         self._tmp_update_groups = {}
+        self._tmp_update_rate_limited.clear()
+        self._tmp_update_notify_attempts = 0
         try:
             if os.path.exists(self._tmp_update_state_file):
                 if os.path.getsize(self._tmp_update_state_file) > 2 * 1024 * 1024:
@@ -179,14 +189,24 @@ class UpdateMixin:
                     'name': str(info.get('name') or ''),
                 }
 
+        had_pending_field = 'pending' in self._tmp_update_state
+        legacy_pending = self._tmp_update_state.pop('pending', None)
         last = self._tmp_update_state.get('last_snapshot')
+        if isinstance(legacy_pending, dict) and not any(self._tmp_version_key(last)):
+            legacy_snapshot = legacy_pending.get('snapshot')
+            if any(self._tmp_version_key(legacy_snapshot)):
+                last = self._tmp_update_state['last_snapshot'] = legacy_snapshot
+        if had_pending_field:
+            self._save_tmp_update_state()
+        if legacy_pending is not None:
+            logger.info("已清除旧的联机插件更新待发记录")
         if isinstance(last, dict) and last.get('name'):
             logger.info(
                 "联机插件版本基线: "
                 f"{last.get('name')}（欧卡 {last.get('ets2') or '未知'} / 美卡 {last.get('ats') or '未知'}）"
             )
 
-    def _save_tmp_update_state(self) -> None:
+    def _save_tmp_update_state(self) -> bool:
         try:
             self._tmp_update_state['schema'] = 1
             self._tmp_update_state['groups'] = self._tmp_update_groups
@@ -212,6 +232,8 @@ class UpdateMixin:
                     os.unlink(tmp_path)
         except Exception as e:
             logger.error(f"保存联机插件更新状态失败: {e}")
+            return False
+        return True
 
     def _remember_tmp_update_group(self, event: Any) -> None:
         """从收到的群消息中记录群会话，作为 OneBot 群列表接口不可用时的兜底。"""
@@ -432,13 +454,58 @@ class UpdateMixin:
         logger.warning("获取官方 Steam 游戏版本失败，通知中显示为未知")
         return {'ets2': ''}
 
+    def _tmp_update_task_slot(self) -> tuple[dict[str, asyncio.Task], str]:
+        loop = asyncio.get_running_loop()
+        # The event loop survives removal and reimport of the plugin's modules.
+        tasks = getattr(loop, '_astrbot_tmp_bot_update_tasks', None)
+        if tasks is None:
+            tasks = loop._astrbot_tmp_bot_update_tasks = {}
+        key = os.path.normcase(os.path.realpath(self._tmp_update_state_file))
+        return tasks, key
+
+    @staticmethod
+    async def _cancel_tmp_update_task(task: asyncio.Task) -> None:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    async def _stop_previous_tmp_update_task(self) -> None:
+        tasks, key = self._tmp_update_task_slot()
+        # Versions predating the task registry can still be running after a hot upgrade.
+        for task in asyncio.all_tasks():
+            coroutine = task.get_coro()
+            if task is tasks.get(key) or getattr(coroutine, '__qualname__', '') != 'UpdateMixin._tmp_update_loop':
+                continue
+            frame = coroutine.cr_frame
+            owner = frame.f_locals.get('self') if frame is not None else None
+            state_file = getattr(owner, '_tmp_update_state_file', '')
+            if state_file and os.path.normcase(os.path.realpath(state_file)) == key:
+                await self._cancel_tmp_update_task(task)
+                session = getattr(owner, 'session', None)
+                if session is not None:
+                    await session.close()
+                    owner.session = None
+        while (previous := tasks.get(key)) is not None:
+            coroutine = previous.get_coro()
+            frame = getattr(coroutine, 'cr_frame', None)
+            owner = frame.f_locals.get('self') if frame is not None else None
+            await self._cancel_tmp_update_task(previous)
+            if tasks.get(key) is previous:
+                tasks.pop(key)
+            if owner is not None and owner is not self and owner.session is not None:
+                await owner.session.close()
+                owner.session = None
+
     def _start_tmp_update_task(self) -> None:
         if not self._tmp_update_enabled():
             logger.info("联机插件自动更新检测已关闭")
             return
         if self._tmp_update_task and not self._tmp_update_task.done():
             return
-        self._tmp_update_task = asyncio.create_task(self._tmp_update_loop())
+        tasks, key = self._tmp_update_task_slot()
+        self._tmp_update_task = tasks[key] = asyncio.create_task(
+            self._tmp_update_loop(), name='astrbot_plugin_tmp_bot:update_check',
+        )
         logger.info(
             "联机插件自动更新检测已启动，"
             f"检测间隔 {self._tmp_update_interval_seconds() // 60} 分钟"
@@ -471,63 +538,61 @@ class UpdateMixin:
         prev = self._tmp_update_state.get('last_snapshot')
         prev_key = self._tmp_version_key(prev)
         new_key = self._tmp_version_key(snapshot)
-        now_ts = time.time()
-
-        pending = self._tmp_update_state.get('pending')
-        if not isinstance(pending, dict) or not isinstance(pending.get('snapshot'), dict):
-            pending = None
-
-        if not any(prev_key):
-            logger.info(
-                "已记录联机插件版本基线: "
-                f"{new_key[0]}（欧卡 {new_key[1]} / 美卡 {new_key[2]}）"
-            )
-            pending = (
-                {'snapshot': snapshot, 'notified': [], 'attempts': 0}
-                if self._tmp_update_notify_first_run()
-                else None
-            )
+        first_run = not any(prev_key)
+        self._tmp_update_state['last_check_ts'] = time.time()
+        if first_run or new_key != prev_key:
             self._tmp_update_state['last_snapshot'] = snapshot
-            self._tmp_update_state['last_check_ts'] = now_ts
-            self._tmp_update_state['pending'] = pending
-            self._save_tmp_update_state()
-            if pending:
-                await self._broadcast_pending_tmp_update(pending)
+            # Persist the observed version before sending so a restart cannot replay it.
+            if not self._save_tmp_update_state():
+                self._tmp_update_state['last_snapshot'] = prev
+                return
+            self._tmp_update_rate_limited.clear()
+            self._tmp_update_notify_attempts = 1
+            if first_run:
+                logger.info(
+                    "已记录联机插件版本基线: "
+                    f"{new_key[0]}（欧卡 {new_key[1]} / 美卡 {new_key[2]}）"
+                )
+                if not self._tmp_update_notify_first_run():
+                    return
+            else:
+                logger.info(
+                    "检测到联机插件更新: "
+                    f"{prev_key[0]} -> {new_key[0]}"
+                    f"（欧卡 {prev_key[1]} -> {new_key[1]}，"
+                    f"美卡 {prev_key[2]} -> {new_key[2]}）"
+                )
+            await self._broadcast_tmp_update(snapshot)
             return
 
-        if new_key != prev_key:
-            logger.info(
-                "检测到联机插件更新: "
-                f"{prev_key[0]} -> {new_key[0]}"
-                f"（欧卡 {prev_key[1]} -> {new_key[1]}，"
-                f"美卡 {prev_key[2]} -> {new_key[2]}）"
-            )
-            pending = {'snapshot': snapshot, 'notified': [], 'attempts': 0}
-            self._tmp_update_state['last_snapshot'] = snapshot
-        else:
-            logger.info(
-                "联机插件版本无变化: "
-                f"{new_key[0]}（欧卡 {new_key[1]} / 美卡 {new_key[2]}）"
-            )
-
-        self._tmp_update_state['last_check_ts'] = now_ts
-        self._tmp_update_state['pending'] = pending
+        logger.info(
+            "联机插件版本无变化: "
+            f"{new_key[0]}（欧卡 {new_key[1]} / 美卡 {new_key[2]}）"
+        )
         self._save_tmp_update_state()
+        if self._tmp_update_rate_limited:
+            self._tmp_update_notify_attempts += 1
+            await self._broadcast_tmp_update(prev, self._tmp_update_rate_limited)
 
-        if pending:
-            await self._broadcast_pending_tmp_update(pending)
+    @staticmethod
+    def _is_tmp_update_rate_limit(error: Exception) -> bool:
+        if isinstance(error, QQ_RATE_LIMIT_ERRORS):
+            return True
+        response = getattr(error, 'response', None)
+        result = getattr(error, 'result', None)
+        codes = (
+            getattr(error, 'status', None),
+            getattr(error, 'status_code', None),
+            getattr(response, 'status', None),
+            getattr(response, 'status_code', None),
+            result.get('retcode') if isinstance(result, dict) else None,
+        )
+        return any(code in (429, '429') for code in codes)
 
-    async def _broadcast_pending_tmp_update(self, pending: Dict[str, Any]) -> None:
-        snapshot = pending.get('snapshot') or {}
-        notified = pending.get('notified')
-        if not isinstance(notified, list):
-            notified = []
-        notified_set = {
-            self._tmp_update_group_key(str(origin), self._tmp_update_groups.get(str(origin), {}))
-            for origin in notified if origin
-        }
-        pending['notified'] = sorted(notified_set)
-
+    async def _broadcast_tmp_update(
+        self, snapshot: Dict[str, Any], retry_groups: Optional[set[str]] = None,
+    ) -> None:
+        self._tmp_update_rate_limited = set()
         if not hasattr(self.context, 'send_message'):
             logger.warning("当前 AstrBot 版本不允许主动发送消息，无法推送联机插件更新通知")
             return
@@ -550,25 +615,18 @@ class UpdateMixin:
         targets: List[Tuple[str, Dict[str, str]]] = []
         blocked_keys = excluded_keys | (set(groups_by_key) - included_keys)
         blocked_count = len(blocked_keys)
-        skipped_count = 0
         for group_key, (origin, info) in groups_by_key.items():
             if group_key in blocked_keys:
                 continue
-            if group_key in notified_set:
-                skipped_count += 1
+            if retry_groups is not None and group_key not in retry_groups:
                 continue
             targets.append((origin, info))
 
         if not targets:
             if not all_groups:
-                logger.warning("未发现可用群聊，联机插件更新通知将在下次检测时重试")
-                return
-            logger.info(
-                "联机插件更新通知无需发送："
-                f"已发送 {skipped_count} 个群，已过滤 {blocked_count} 个群"
-            )
-            self._tmp_update_state['pending'] = None
-            self._save_tmp_update_state()
+                logger.warning("未发现可用群聊，本次联机插件更新通知结束")
+            else:
+                logger.info(f"联机插件更新通知无需发送，已过滤 {blocked_count} 个群")
             return
 
         # 官方 Steam 版本只在真正推送时查询，避免每次检测都多请求一次
@@ -577,13 +635,11 @@ class UpdateMixin:
             official_versions = await self._fetch_tmp_official_game_version()
             if official_versions.get('ets2'):
                 snapshot['official'] = official_versions
-                pending['snapshot'] = snapshot
-                self._save_tmp_update_state()
 
         message = self._format_tmp_update_message(snapshot)
         delay = self._tmp_update_send_delay()
         sent = 0
-        failed: List[str] = []
+        failed = 0
 
         logger.info(
             "开始推送联机插件更新通知："
@@ -595,49 +651,30 @@ class UpdateMixin:
             label = info.get('name') or info.get('group_id') or origin
             try:
                 ok = await asyncio.wait_for(
-                    self.context.send_message(
-                        origin,
-                        MessageEventResult().message(message),
-                    ),
-                    timeout=30,
+                    self.context.send_message(origin, MessageEventResult().message(message)), timeout=30,
                 )
                 if ok is False:
-                    raise RuntimeError("未找到匹配的平台适配器")
-                notified_set.add(self._tmp_update_group_key(origin, info))
-                pending['notified'] = sorted(notified_set)
-                self._save_tmp_update_state()
+                    raise RuntimeError('未找到匹配的平台适配器')
                 sent += 1
                 logger.info(f"已推送联机插件更新通知到群 {label}（{origin}）")
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                failed.append(origin)
+                failed += 1
+                if self._is_tmp_update_rate_limit(e):
+                    self._tmp_update_rate_limited.add(self._tmp_update_group_key(origin, info))
                 logger.error(f"推送联机插件更新通知到群 {label}（{origin}）失败: {e}")
 
             if delay > 0 and index < len(targets) - 1:
                 await asyncio.sleep(delay)
 
         self._tmp_update_state['last_notify_ts'] = time.time()
-        if failed:
-            pending['attempts'] = int(pending.get('attempts') or 0) + 1
-            attempts = pending['attempts']
-            if attempts >= self.TMP_UPDATE_MAX_NOTIFY_ATTEMPTS:
-                logger.error(
-                    "联机插件更新通知连续发送失败 "
-                    f"{attempts} 次，放弃剩余 {len(failed)} 个群："
-                    + ", ".join(failed[:10])
-                )
-                self._tmp_update_state['pending'] = None
-            else:
-                self._tmp_update_state['pending'] = pending
-                logger.warning(
-                    "联机插件更新通知本轮发送完成："
-                    f"成功 {sent} 个，失败 {len(failed)} 个，"
-                    "失败的群将在下次检测时重试"
-                )
-        else:
-            self._tmp_update_state['pending'] = None
-            logger.info(f"联机插件更新通知已推送到 {sent} 个群")
+        if self._tmp_update_notify_attempts >= self.TMP_UPDATE_MAX_NOTIFY_ATTEMPTS:
+            self._tmp_update_rate_limited.clear()
+        logger.info(
+            f"联机插件更新通知本轮发送完成：成功 {sent} 个，失败 {failed} 个，"
+            f"下次仅重试 {len(self._tmp_update_rate_limited)} 个限流群"
+        )
         self._save_tmp_update_state()
 
     async def tmpversion(self, event: AstrMessageEvent):

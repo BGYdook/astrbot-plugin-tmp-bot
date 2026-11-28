@@ -86,8 +86,8 @@
   "tmp_update_notify_first_run": {
     "type": "bool",
     "default": false,
-    "title": "首次检测时也推送通知（测试用）",
-    "description": "首次运行、还没有版本记录时，也立即推送一次当前版本通知，便于测试推送是否正常。"
+    "title": "首次检测时也推送通知",
+    "description": "首次运行且没有版本记录时，向自动推送配置匹配的群发送一次通知。"
   },
   "tmp_update_send_delay_seconds": {
     "type": "int",

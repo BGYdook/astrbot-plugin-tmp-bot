@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+import json
 import sys
 import tempfile
 import time
@@ -206,28 +207,29 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         await self.plugin._check_tmp_plugin_update()
         await self.plugin._check_tmp_plugin_update()
         self.assertEqual(self.plugin.context.send_message.await_count, 3)
-        self.assertIsNone(self.plugin._tmp_update_state['pending'])
+        self.assertNotIn('pending', self.plugin._tmp_update_state)
 
-    async def test_update_retry_and_reload_skip_successful_group_with_new_session(self):
+    async def test_update_retries_only_rate_limited_groups(self):
+        rate_limit = RuntimeError('rate limited')
+        rate_limit.status_code = 429
         self.prepare_update_notifications({
-            'qq:GroupMessage:user1_open_group': {'group_id': 'open_group'},
-            'qq:GroupMessage:failed': {'group_id': 'failed'},
-        }, AsyncMock(side_effect=[True, False]))
+            'qq:GroupMessage:sent': {'group_id': 'sent'},
+            'qq:GroupMessage:permission': {'group_id': 'permission'},
+            'qq:GroupMessage:timeout': {'group_id': 'timeout'},
+            'qq:GroupMessage:missing': {'group_id': 'missing'},
+            'qq:GroupMessage:user1_limited': {'group_id': 'limited'},
+        }, AsyncMock(side_effect=[True, PermissionError('denied'), TimeoutError(), False, rate_limit]))
         await self.plugin._check_tmp_plugin_update()
-        self.assertIsNotNone(self.plugin._tmp_update_state['pending'])
-
-        self.plugin._load_tmp_update_state()
-        self.plugin._tmp_update_groups = {
-            'qq:GroupMessage:user2_open_group': {'group_id': 'open_group'},
-            'qq:GroupMessage:failed': {'group_id': 'failed'},
-        }
+        self.assertEqual(self.plugin.context.send_message.await_count, 5)
+        self.plugin._tmp_update_groups['qq:GroupMessage:user2_limited'] = {'group_id': 'limited'}
+        del self.plugin._tmp_update_groups['qq:GroupMessage:user1_limited']
         self.plugin.context.send_message = AsyncMock(return_value=True)
         await self.plugin._check_tmp_plugin_update()
+        await self.plugin._check_tmp_plugin_update()
         self.plugin.context.send_message.assert_awaited_once()
-        self.assertEqual(self.plugin.context.send_message.await_args.args[0], 'qq:GroupMessage:failed')
-        self.assertIsNone(self.plugin._tmp_update_state['pending'])
+        self.assertEqual(self.plugin.context.send_message.await_args.args[0], 'qq:GroupMessage:user2_limited')
 
-    async def test_update_retry_migrates_legacy_notified_sessions(self):
+    async def test_update_reload_clears_legacy_retry_queue(self):
         self.prepare_update_notifications({
             'qq:GroupMessage:user1_group': {'group_id': 'group'},
             'qq:GroupMessage:user2_group': {'group_id': 'group'},
@@ -241,8 +243,56 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.plugin._save_tmp_update_state()
         self.plugin._load_tmp_update_state()
         await self.plugin._check_tmp_plugin_update()
-        self.plugin.context.send_message.assert_awaited_once()
-        self.assertEqual(self.plugin.context.send_message.await_args.args[0], 'qq:GroupMessage:failed')
+        self.plugin.context.send_message.assert_not_awaited()
+        state = json.loads(Path(self.plugin._tmp_update_state_file).read_text(encoding='utf-8'))
+        self.assertNotIn('pending', state)
+        self.assertEqual(state['last_snapshot'], snapshot)
+
+    async def test_reimport_cancels_old_scheduled_checks_even_without_unload_hook(self):
+        self.plugin.config['tmp_update_check_enable'] = True
+        await self.plugin.initialize()
+        self.addAsyncCleanup(self.plugin.terminate)
+        previous = self.plugin._tmp_update_task
+        previous_session = self.plugin.session
+        self.assertIsNotNone(previous)
+
+        # Simulate an old version that started the coroutine before the task registry existed.
+        tasks, task_key = self.plugin._tmp_update_task_slot()
+        tasks.pop(task_key)
+        another_legacy_task = asyncio.create_task(self.plugin._tmp_update_loop())
+        self.addAsyncCleanup(self.plugin._cancel_tmp_update_task, another_legacy_task)
+        await asyncio.sleep(0)
+
+        package_name = f'{PACKAGE_NAME}_reloaded'
+        reloaded_package = ModuleType(package_name)
+        reloaded_package.__path__ = [str(ROOT)]
+        with patch.dict(sys.modules, {package_name: reloaded_package}):
+            reloaded_main = importlib.import_module(f'{package_name}.main')
+            self.assertIsNot(reloaded_main.TmpBotPlugin, type(self.plugin))
+            new_plugin = reloaded_main.TmpBotPlugin(SimpleNamespace(), {'tmp_update_check_enable': True})
+            new_plugin._tmp_update_state_file = self.plugin._tmp_update_state_file
+            latest_plugin = reloaded_main.TmpBotPlugin(SimpleNamespace(), {'tmp_update_check_enable': True})
+            latest_plugin._tmp_update_state_file = self.plugin._tmp_update_state_file
+            self.addAsyncCleanup(new_plugin.terminate)
+            self.addAsyncCleanup(latest_plugin.terminate)
+
+            await new_plugin.initialize()
+            self.assertTrue(previous.cancelled())
+            self.assertTrue(another_legacy_task.cancelled())
+            self.assertTrue(previous_session.closed)
+            intermediate = new_plugin._tmp_update_task
+            intermediate_session = new_plugin.session
+            await latest_plugin.initialize()
+            self.assertTrue(intermediate.cancelled())
+            self.assertTrue(intermediate_session.closed)
+            self.assertIs(tasks[task_key], latest_plugin._tmp_update_task)
+            await self.plugin.terminate()
+            self.assertFalse(latest_plugin._tmp_update_task.done())
+            # AstrBot looks up terminate on the registered class during reload.
+            current = latest_plugin._tmp_update_task
+            await type(latest_plugin).__dict__['terminate'](latest_plugin)
+            self.assertTrue(current.cancelled())
+            self.assertNotIn(task_key, tasks)
 
     async def test_concurrent_update_checks_send_once(self):
         entered = asyncio.Event()
