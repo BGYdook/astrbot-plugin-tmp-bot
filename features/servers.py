@@ -60,61 +60,11 @@ class ServersMixin:
                             is_online = server.get('online')
                         online_flag = int(is_online) == 1 if isinstance(is_online, (int, float, str)) else bool(is_online)
 
-                        # 兼容性：优先使用 serverName，再 fallback 到 name
-                        name = name_value
                         # 忽略特定服务器（保持服务器名称的精确匹配行为）
                         ignore_servers = ['Simulation', '[US] Simulation', '[US] Arcade']
                         if game_filter != 'ats' and name_trim in ignore_servers:
                             continue
-
-                        status = "🟢" if online_flag else "⚫"
-                        block = f"服务器: {status}{name}"
-
-                        players = server.get('playerCount')
-                        if players is None:
-                            players = server.get('players', 0)
-                        max_players = server.get('maxPlayer')
-                        if max_players is None:
-                            max_players = server.get('maxplayers', 0)
-                        block += f"\n玩家人数: {players}/{max_players}"
-
-                        queue_flag = server.get('queue', 0)
-                        queue_count = server.get('queueCount', queue_flag)
-                        if queue_flag:
-                            block += f" (队列: {queue_count})"
-
-                        characteristic_list = []
-                        afk_enable = server.get('afkEnable')
-                        if afk_enable is None:
-                            afk_enable = server.get('afkEnabled')
-                        if afk_enable is None:
-                            afk_enable = server.get('afkenable')
-                        if afk_enable is None:
-                            afk_enable = server.get('afkenabled')
-                        can_afk = False
-                        if isinstance(afk_enable, bool):
-                            can_afk = afk_enable
-                        elif isinstance(afk_enable, (int, float)):
-                            can_afk = int(afk_enable) == 1
-                        elif isinstance(afk_enable, str):
-                            can_afk = afk_enable.strip().lower() in ("1", "true", "yes", "y")
-                        if not can_afk:
-                            characteristic_list.append("⏱挂机")
-
-                        collisions_enable = server.get('collisionsEnable')
-                        if collisions_enable is None:
-                            collisions_enable = server.get('collisions')
-                        if isinstance(collisions_enable, bool):
-                            if collisions_enable:
-                                characteristic_list.append("💥碰撞")
-                        elif isinstance(collisions_enable, (int, float)):
-                            if int(collisions_enable) == 1:
-                                characteristic_list.append("💥碰撞")
-
-                        if characteristic_list:
-                            block += "\n服务器特性: " + " ".join(characteristic_list)
-
-                        blocks.append(block)
+                        blocks.append(_format_server(server, name_value, online_flag))
 
                     message = "\n\n".join(blocks)
                     if heading:
@@ -129,3 +79,53 @@ class ServersMixin:
         """[命令: 美卡服务器] 查询 TruckersMP 美卡服务器状态。"""
         async for result in self.tmpserver(event, game_filter='ats'):
             yield result
+
+
+def _format_server(server, name, online_flag):
+    status = "🟢" if online_flag else "⚫"
+    block = f"服务器: {status}{name}"
+
+    players = server.get('playerCount')
+    if players is None:
+        players = server.get('players', 0)
+    max_players = server.get('maxPlayer')
+    if max_players is None:
+        max_players = server.get('maxplayers', 0)
+    block += f"\n玩家人数: {players}/{max_players}"
+
+    queue_flag = server.get('queue', 0)
+    queue_count = server.get('queueCount', queue_flag)
+    if queue_flag:
+        block += f" (队列: {queue_count})"
+
+    characteristic_list = []
+    afk_enable = server.get('afkEnable')
+    if afk_enable is None:
+        afk_enable = server.get('afkEnabled')
+    if afk_enable is None:
+        afk_enable = server.get('afkenable')
+    if afk_enable is None:
+        afk_enable = server.get('afkenabled')
+    can_afk = False
+    if isinstance(afk_enable, bool):
+        can_afk = afk_enable
+    elif isinstance(afk_enable, (int, float)):
+        can_afk = int(afk_enable) == 1
+    elif isinstance(afk_enable, str):
+        can_afk = afk_enable.strip().lower() in ("1", "true", "yes", "y")
+    if not can_afk:
+        characteristic_list.append("⏱挂机")
+
+    collisions_enable = server.get('collisionsEnable')
+    if collisions_enable is None:
+        collisions_enable = server.get('collisions')
+    if isinstance(collisions_enable, bool):
+        if collisions_enable:
+            characteristic_list.append("💥碰撞")
+    elif isinstance(collisions_enable, (int, float)):
+        if int(collisions_enable) == 1:
+            characteristic_list.append("💥碰撞")
+
+    if characteristic_list:
+        block += "\n服务器特性: " + " ".join(characteristic_list)
+    return block
