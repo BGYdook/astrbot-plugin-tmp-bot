@@ -123,7 +123,8 @@ class PlayerMixin:
             nested = fields.get('data')
             if not isinstance(nested, dict):
                 nested = {}
-            if str(fields.get('type') or '').lower() != 'at':
+            component_type = fields.get('type')
+            if str(getattr(component_type, 'value', component_type) or '').lower() != 'at':
                 # Older adapters may expose a bare qq attribute without a segment type.
                 if fields.get('type') or not fields.get('qq'):
                     continue

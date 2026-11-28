@@ -144,13 +144,12 @@ class LifecycleMixin:
         if self.session is not None and not self.session.closed:
             return
         timeout_sec = max(1, self._cfg_int('api_timeout_seconds', 10))
-        # 使用 IPv4 优先的连接器，并允许读取环境代理设置（与浏览器/系统行为更一致）
         connector = aiohttp.TCPConnector(family=socket.AF_INET)
         self.session = aiohttp.ClientSession(
-            headers={'User-Agent': 'astrBot-TMP-Plugin/v2.0.1'},
+            headers={'User-Agent': 'astrBot-TMP-Plugin/v2.5.0'},
             timeout=aiohttp.ClientTimeout(total=timeout_sec),
             connector=connector,
-            trust_env=True
+            trust_env=True,
         )
         logger.info(f"TMP Bot 插件HTTP会话已创建，超时 {timeout_sec}s")
         logger.info(f"TMP Bot 插件 API 源（按优先级）: {' -> '.join(self._api_bases())}")

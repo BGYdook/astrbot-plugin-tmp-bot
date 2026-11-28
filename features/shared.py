@@ -182,10 +182,29 @@ def _is_hidden_ban_expiry(value: Any) -> bool:
 
 
 
+def segment_type(segment) -> str:
+    """Support both adapter strings and AstrBot component type enums."""
+    value = segment.get('type') if isinstance(segment, dict) else getattr(segment, 'type', None)
+    return str(getattr(value, 'value', value) or '').lower()
+
+
 def command_text(event, text: str | None = None) -> str:
     """Normalize the optional QQ mention and slash prefix in a command."""
     if text is None:
         text = getattr(event, 'message_str', '') or ''
+        segments = getattr(getattr(event, 'message_obj', None), 'message', None) or []
+        if any(segment_type(seg) == 'at' for seg in segments):
+            parts = []
+            for seg in segments:
+                if segment_type(seg) != 'plain' and segment_type(seg) != 'text':
+                    continue
+                fields = seg if isinstance(seg, dict) else {'text': getattr(seg, 'text', None)}
+                nested = fields.get('data')
+                value = fields.get('text') or (nested.get('text') if isinstance(nested, dict) else None)
+                if isinstance(value, str):
+                    parts.append(value)
+            if parts:
+                text = ' '.join(parts)
     text = text.strip()
     platform_name = getattr(event, 'get_platform_name', None)
     if callable(platform_name) and platform_name() == 'qq_official':

@@ -381,28 +381,6 @@ class FootprintMixin:
         user_id = event.get_sender_id()
 
         target_user_id = self._mentioned_user_id(event)
-        message_text_parts = []
-        message_obj = getattr(event, "message_obj", None)
-        for seg in getattr(message_obj, "message", None) or []:
-            if isinstance(seg, dict):
-                seg_type = seg.get("type")
-                seg_data = seg.get("data")
-                text_value = seg.get("text")
-            else:
-                seg_type = getattr(seg, "type", None)
-                seg_data = getattr(seg, "data", None)
-                text_value = getattr(seg, "text", None)
-            normalized_type = str(seg_type or "").lower()
-            if normalized_type == "at":
-                continue
-            if isinstance(seg_data, dict):
-                text_value = text_value or seg_data.get("text")
-            if isinstance(text_value, str) and text_value:
-                message_text_parts.append(text_value)
-        if message_text_parts:
-            reconstructed = command_text(event, " ".join(message_text_parts))
-            if reconstructed.startswith("足迹"):
-                message_str = reconstructed
 
         server_alias = {
             "s1": "sim1",
