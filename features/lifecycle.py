@@ -146,7 +146,7 @@ class LifecycleMixin:
         timeout_sec = max(1, self._cfg_int('api_timeout_seconds', 10))
         connector = aiohttp.TCPConnector(family=socket.AF_INET)
         self.session = aiohttp.ClientSession(
-            headers={'User-Agent': 'astrBot-TMP-Plugin/v2.0.1'},
+            headers={'User-Agent': 'astrBot-TMP-Plugin/v2.5.0'},
             timeout=aiohttp.ClientTimeout(total=timeout_sec),
             connector=connector,
             trust_env=True,
