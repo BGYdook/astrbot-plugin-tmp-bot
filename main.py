@@ -21,7 +21,7 @@ from .features.violations import ViolationsMixin
 from .features.vtc import VtcMixin
 
 
-@register("tmp-bot", "BGYdook", "欧卡2TMP查询插件", "2.5.0", "https://github.com/BGYdook/astrbot-plugin-tmp-bot")
+@register("tmp-bot", "BGYdook", "欧卡2TMP查询插件", "2.5.1", "https://github.com/BGYdook/astrbot-plugin-tmp-bot")
 class TmpBotPlugin(
     LifecycleMixin,
     AvatarMixin,
@@ -44,6 +44,10 @@ class TmpBotPlugin(
     Star,
 ):
     """TruckersMP commands for AstrBot."""
+
+    async def terminate(self):
+        # AstrBot 4.29 checks the registered class dictionary for this hook.
+        await super().terminate()
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def _on_any_message_dispatch(self, event: AstrMessageEvent):
