@@ -35,6 +35,18 @@
     "title": "API 请求超时秒数",
     "description": "TruckersMP/Trucky/VTCM 接口的请求超时时间。"
   },
+  "http_max_retries": {
+    "type": "int",
+    "default": 2,
+    "title": "HTTP 请求重试次数",
+    "description": "GET/HEAD 请求遇到连接错误、超时、429 或 5xx 时的重试次数，范围 0~5。"
+  },
+  "http_retry_backoff_seconds": {
+    "type": "string",
+    "default": "0.25",
+    "title": "HTTP 重试退避秒数",
+    "description": "指数退避的初始等待秒数，每次最多等待 30 秒，优先使用 Retry-After。"
+  },
   "extra_api_bases": {
     "type": "string",
     "default": "",

@@ -3,13 +3,12 @@
 import asyncio
 import os
 import re
-import socket
+import math
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
-import aiohttp
-
 from .astrbot_compat import StarTools, logger
+from .http import HttpClient
 from .shared import PLUGIN_ROOT, is_safe_http_url
 
 
@@ -20,7 +19,7 @@ class LifecycleMixin:
 
     def __init__(self, context, config=None):
         super().__init__(context)
-        self.session: aiohttp.ClientSession | None = None
+        self.session: HttpClient | None = None
         self.config = config or {}
         self._translate_cache: Dict[str, str] = {}
         self._location_maps_loaded: bool = False
@@ -144,14 +143,14 @@ class LifecycleMixin:
         if self.session is not None and not self.session.closed:
             return
         timeout_sec = max(1, self._cfg_int('api_timeout_seconds', 10))
-        # 使用 IPv4 优先的连接器，并允许读取环境代理设置（与浏览器/系统行为更一致）
-        connector = aiohttp.TCPConnector(family=socket.AF_INET)
-        self.session = aiohttp.ClientSession(
-            headers={'User-Agent': 'astrBot-TMP-Plugin/v2.0.1'},
-            timeout=aiohttp.ClientTimeout(total=timeout_sec),
-            connector=connector,
-            trust_env=True
-        )
+        try:
+            retries = max(0, min(5, int(self.config.get('http_max_retries', 2))))
+            backoff = float(self.config.get('http_retry_backoff_seconds', 0.25))
+            if not math.isfinite(backoff) or backoff <= 0:
+                backoff = 0.25
+        except (TypeError, ValueError, OverflowError):
+            retries, backoff = 2, 0.25
+        self.session = HttpClient(timeout_sec, retries, min(backoff, 30.0))
         logger.info(f"TMP Bot 插件HTTP会话已创建，超时 {timeout_sec}s")
         logger.info(f"TMP Bot 插件 API 源（按优先级）: {' -> '.join(self._api_bases())}")
         self._load_tmp_update_state()

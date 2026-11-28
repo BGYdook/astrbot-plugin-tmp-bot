@@ -4,6 +4,8 @@ import asyncio
 import json
 import os
 import re
+import shutil
+import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -188,13 +190,26 @@ class UpdateMixin:
         try:
             self._tmp_update_state['schema'] = 1
             self._tmp_update_state['groups'] = self._tmp_update_groups
-            directory = os.path.dirname(self._tmp_update_state_file)
-            if directory:
-                os.makedirs(directory, exist_ok=True)
-            tmp_path = self._tmp_update_state_file + '.tmp'
-            with open(tmp_path, 'w', encoding='utf-8') as f:
-                json.dump(self._tmp_update_state, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_path, self._tmp_update_state_file)
+            directory = os.path.dirname(os.path.abspath(self._tmp_update_state_file))
+            os.makedirs(directory, exist_ok=True)
+            backup = self._tmp_update_state_file + '.bak'
+            if os.path.exists(self._tmp_update_state_file) and not os.path.exists(backup):
+                shutil.copy2(self._tmp_update_state_file, backup)
+            tmp_path = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode='w', encoding='utf-8', dir=directory,
+                    prefix='.tmp-update-', delete=False,
+                ) as f:
+                    tmp_path = f.name
+                    json.dump(self._tmp_update_state, f, ensure_ascii=False, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, self._tmp_update_state_file)
+                tmp_path = None
+            finally:
+                if tmp_path is not None:
+                    os.unlink(tmp_path)
         except Exception as e:
             logger.error(f"保存联机插件更新状态失败: {e}")
 
