@@ -368,6 +368,95 @@ class FootprintMixin:
             logger.error(f"足迹合并渲染失败: {exc}", exc_info=True)
             return None
 
+    async def _get_today_footprint_points(self, server_key: str, tmp_id: str, now_local: datetime):
+        server_id_map = {
+            "sim1": 2,
+            "sim2": 41,
+            "eupromods1": 50,
+            "arc1": 7
+        }
+        server_ids = []
+        if server_key == 'eupromods1':
+            server_ids.extend(str(sid) for sid in sorted(PROMODS_SERVER_IDS))
+        mapped_id = server_id_map.get(server_key)
+        if mapped_id is not None:
+            server_ids.append(str(mapped_id))
+        seen = set()
+        uniq = []
+        for sid in server_ids:
+            if sid in seen:
+                continue
+            seen.add(sid)
+            uniq.append(sid)
+        server_ids = uniq
+
+        start_time = now_local.replace(hour=0, minute=0, second=0, microsecond=0).strftime('%Y-%m-%d %H:%M:%S')
+        end_time = now_local.replace(hour=23, minute=59, second=59, microsecond=0).strftime('%Y-%m-%d %H:%M:%S')
+        history_candidates = []
+        if server_ids:
+            history_candidates.extend(server_ids)
+        mapped_id = server_id_map.get(server_key)
+        if mapped_id is not None:
+            history_candidates.append(str(mapped_id))
+        history_candidates.append("")
+        seen_hist = set()
+        hist_list = []
+        for sid in history_candidates:
+            s = str(sid or "").strip()
+            if s in seen_hist:
+                continue
+            seen_hist.add(s)
+            hist_list.append(s)
+        history_results = await asyncio.gather(
+            *(
+                self._get_footprint_history(tmp_id, sid or None, start_time, end_time)
+                for sid in hist_list
+            ),
+            return_exceptions=True,
+        )
+        history_points = next(
+            (
+                result for result in history_results
+                if isinstance(result, list) and result
+            ),
+            [],
+        )
+        if history_points:
+            has_server_id = any(
+                str(p.get('serverId') or p.get('server_id') or p.get('server') or "").strip()
+                for p in history_points
+                if isinstance(p, dict)
+            )
+            if has_server_id:
+                if server_key in ['eupromods1', 'promods', 'promods1']:
+                    filtered = [p for p in history_points if str(p.get('serverId') or p.get('server_id') or p.get('server')) in {str(i) for i in PROMODS_SERVER_IDS}]
+                elif server_key in server_id_map:
+                    target = str(server_id_map[server_key])
+                    filtered = [p for p in history_points if str(p.get('serverId') or p.get('server_id') or p.get('server')) == target]
+                elif server_ids:
+                    target_set = {str(i) for i in server_ids}
+                    filtered = [p for p in history_points if str(p.get('serverId') or p.get('server_id') or p.get('server')) in target_set]
+                else:
+                    filtered = history_points
+                history_points = filtered
+
+        if history_points:
+            points = self._normalize_history_points(history_points)
+            meta = {'source': 'playerHistory', 'startTime': start_time, 'endTime': end_time}
+        else:
+            logger.info("足迹历史为空，开始回退足迹接口")
+            footprint_resp = await self._get_footprint_data(server_key, tmp_id, server_ids)
+            points, meta = self._extract_footprint_points(footprint_resp.get('data'), server_key, server_ids)
+            fallback_points = []
+            for p in points:
+                x = p.get('x')
+                y = p.get('y')
+                if x is None or y is None:
+                    continue
+                fallback_points.append({'axisX': x, 'axisY': y, 'serverId': 0, 'heading': 0, 'ts': 0})
+            points = fallback_points
+        return points, meta
+
     async def tmptoday_footprint(
         self,
         event: AstrMessageEvent,
@@ -433,12 +522,6 @@ class FootprintMixin:
                 return
         else:
             server_key = None
-        server_id_map = {
-            "sim1": 2,
-            "sim2": 41,
-            "eupromods1": 50,
-            "arc1": 7
-        }
         server_label_map = {
             "sim1": "SIM1",
             "sim2": "SIM2",
@@ -531,90 +614,8 @@ class FootprintMixin:
             last_online_formatted = None
 
         try:
-            server_ids = []
-            if server_key == 'eupromods1':
-                server_ids.extend(str(sid) for sid in sorted(PROMODS_SERVER_IDS))
-            mapped_id = server_id_map.get(server_key)
-            if mapped_id is not None:
-                server_ids.append(str(mapped_id))
-            seen = set()
-            uniq = []
-            for sid in server_ids:
-                if sid in seen:
-                    continue
-                seen.add(sid)
-                uniq.append(sid)
-            server_ids = uniq
-
             now_local = datetime.now(BEIJING_TZ)
-            start_time = now_local.replace(hour=0, minute=0, second=0, microsecond=0).strftime('%Y-%m-%d %H:%M:%S')
-            end_time = now_local.replace(hour=23, minute=59, second=59, microsecond=0).strftime('%Y-%m-%d %H:%M:%S')
-            history_points = []
-            history_candidates = []
-            if server_ids:
-                history_candidates.extend(server_ids)
-            mapped_id = server_id_map.get(server_key)
-            if mapped_id is not None:
-                history_candidates.append(str(mapped_id))
-            history_candidates.append("")
-            seen_hist = set()
-            hist_list = []
-            for sid in history_candidates:
-                s = str(sid or "").strip()
-                if s in seen_hist:
-                    continue
-                seen_hist.add(s)
-                hist_list.append(s)
-            range_start = start_time
-            range_end = end_time
-            history_results = await asyncio.gather(
-                *(
-                    self._get_footprint_history(tmp_id, sid or None, start_time, end_time)
-                    for sid in hist_list
-                ),
-                return_exceptions=True,
-            )
-            history_points = next(
-                (
-                    result for result in history_results
-                    if isinstance(result, list) and result
-                ),
-                [],
-            )
-            if history_points:
-                has_server_id = any(
-                    str(p.get('serverId') or p.get('server_id') or p.get('server') or "").strip()
-                    for p in history_points
-                    if isinstance(p, dict)
-                )
-                if has_server_id:
-                    if server_key in ['eupromods1', 'promods', 'promods1']:
-                        filtered = [p for p in history_points if str(p.get('serverId') or p.get('server_id') or p.get('server')) in {str(i) for i in PROMODS_SERVER_IDS}]
-                    elif server_key in server_id_map:
-                        target = str(server_id_map[server_key])
-                        filtered = [p for p in history_points if str(p.get('serverId') or p.get('server_id') or p.get('server')) == target]
-                    elif server_ids:
-                        target_set = {str(i) for i in server_ids}
-                        filtered = [p for p in history_points if str(p.get('serverId') or p.get('server_id') or p.get('server')) in target_set]
-                    else:
-                        filtered = history_points
-                    history_points = filtered
-
-            if history_points:
-                points = self._normalize_history_points(history_points)
-                meta = {'source': 'playerHistory', 'startTime': range_start, 'endTime': range_end}
-            else:
-                logger.info("足迹历史为空，开始回退足迹接口")
-                footprint_resp = await self._get_footprint_data(server_key, tmp_id, server_ids)
-                points, meta = self._extract_footprint_points(footprint_resp.get('data'), server_key, server_ids)
-                fallback_points = []
-                for p in points:
-                    x = p.get('x')
-                    y = p.get('y')
-                    if x is None or y is None:
-                        continue
-                    fallback_points.append({'axisX': x, 'axisY': y, 'serverId': 0, 'heading': 0, 'ts': 0})
-                points = fallback_points
+            points, meta = await self._get_today_footprint_points(server_key, tmp_id, now_local)
         except ApiResponseException:
             logger.info(f"{server_label} 暂无今日足迹数据")
             if not _silent_empty:

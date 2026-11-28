@@ -160,6 +160,18 @@ class VtcMixin:
                         return str(role)
             return None
 
+        async def _query_member_role(url: str, lookup: str, match_message: str) -> Optional[str]:
+            async with self.session.get(url, timeout=self._cfg_int('api_timeout_seconds', 10)) as resp:
+                if resp.status != 200:
+                    logger.info(f"VTC 角色查询({lookup}) 返回状态: {resp.status}")
+                    return None
+                data = await read_json(resp)
+                members = data.get('data') or data.get('response') or []
+                role = _find_role_in_members(members)
+                if role:
+                    logger.info(f"VTC 角色: {match_message} {role}")
+                return role
+
         # 1) 尝试从传入的 vtc_info 获取 vtc_id
         vtc_id = None
         vtc_name = None
@@ -184,16 +196,11 @@ class VtcMixin:
                 try:
                     url_vid = f"{base}/vtc/memberAll/role?vtcId={vtc_id}"
                     logger.info(f"VTC 角色查询: 使用 vtcId 查询 {url_vid}")
-                    async with self.session.get(url_vid, timeout=self._cfg_int('api_timeout_seconds', 10)) as resp:
-                        if resp.status == 200:
-                            data = await read_json(resp)
-                            members = data.get('data') or data.get('response') or []
-                            role = _find_role_in_members(members)
-                            if role:
-                                logger.info(f"VTC 角色: 通过 vtcId={vtc_id} 找到角色 {role}")
-                                return role
-                        else:
-                            logger.info(f"VTC 角色查询(vtcId) 返回状态: {resp.status}")
+                    role = await _query_member_role(
+                        url_vid, "vtcId", f"通过 vtcId={vtc_id} 找到角色",
+                    )
+                    if role:
+                        return role
                 except Exception as e:
                     logger.info(f"VTC 角色查询(vtcId) 异常: {e}")
 
@@ -202,16 +209,11 @@ class VtcMixin:
             try:
                 url_tmp = f"{base}/vtc/memberAll/role?tmpId={tmp_id}"
                 logger.info(f"VTC 角色查询: 回退尝试 tmpId 查询 {url_tmp}")
-                async with self.session.get(url_tmp, timeout=self._cfg_int('api_timeout_seconds', 10)) as resp:
-                    if resp.status == 200:
-                        data = await read_json(resp)
-                        members = data.get('data') or data.get('response') or []
-                        role = _find_role_in_members(members)
-                        if role:
-                            logger.info(f"VTC 角色: 通过 tmpId 回退查询到角色 {role}")
-                            return role
-                    else:
-                        logger.info(f"VTC 角色查询(tmpId) 返回状态: {resp.status}")
+                role = await _query_member_role(
+                    url_tmp, "tmpId", "通过 tmpId 回退查询到角色",
+                )
+                if role:
+                    return role
             except Exception as e:
                 logger.info(f"VTC 角色查询(tmpId) 异常: {e}")
 
@@ -243,16 +245,11 @@ class VtcMixin:
                     try:
                         url_vid2 = f"{base}/vtc/memberAll/role?vtcId={vtc_id}"
                         logger.info(f"VTC 角色查询: 通过搜索得到 vtcId 后查询 {url_vid2}")
-                        async with self.session.get(url_vid2, timeout=self._cfg_int('api_timeout_seconds', 10)) as resp:
-                            if resp.status == 200:
-                                data = await read_json(resp)
-                                members = data.get('data') or data.get('response') or []
-                                role = _find_role_in_members(members)
-                                if role:
-                                    logger.info(f"VTC 角色: 通过 vtcId={vtc_id}（搜索后）找到角色 {role}")
-                                    return role
-                            else:
-                                logger.info(f"VTC 角色查询(搜索后 vtcId) 返回状态: {resp.status}")
+                        role = await _query_member_role(
+                            url_vid2, "搜索后 vtcId", f"通过 vtcId={vtc_id}（搜索后）找到角色",
+                        )
+                        if role:
+                            return role
                     except Exception as e:
                         logger.info(f"VTC 角色查询(搜索后 vtcId) 异常: {e}")
 
@@ -264,16 +261,11 @@ class VtcMixin:
                     qname = quote_plus(str(vtc_name))
                     url_name = f"{base}/vtc/memberAll/role?vtcName={qname}"
                     logger.info(f"VTC 最后回退: 通过 vtcName 查询 {url_name}")
-                    async with self.session.get(url_name, timeout=self._cfg_int('api_timeout_seconds', 10)) as resp:
-                        if resp.status == 200:
-                            data = await read_json(resp)
-                            members = data.get('data') or data.get('response') or []
-                            role = _find_role_in_members(members)
-                            if role:
-                                logger.info(f"VTC 角色: 通过 vtcName 找到角色 {role}")
-                                return role
-                        else:
-                            logger.info(f"VTC 角色查询(vtcName) 返回状态: {resp.status}")
+                    role = await _query_member_role(
+                        url_name, "vtcName", "通过 vtcName 找到角色",
+                    )
+                    if role:
+                        return role
                 except Exception as e:
                     logger.info(f"VTC 角色查询(vtcName) 异常: {e}")
 
