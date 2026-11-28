@@ -183,53 +183,9 @@ class LocationMixin:
             cy = float(online.get('y') or 0)
             ax, ay = cx - 4000, cy + 2500
             bx, by = cx + 4000, cy - 2500
-            area_players = []
-            if self.session and server_id:
-                for api_base in self._api_bases():
-                    area_url = f"{api_base}/map/playerList?aAxisX={ax}&aAxisY={ay}&bAxisX={bx}&bAxisY={by}&serverId={server_id}"
-                    logger.info(f"定位: 使用底图查询周边玩家 serverId={server_id} center=({cx},{cy}) url={area_url}")
-                    try:
-                        async with self.session.get(area_url, timeout=self._cfg_int('api_timeout_seconds', 10)) as resp:
-                            if resp.status == 200:
-                                j = await read_json(resp)
-                                area_players = j.get('data') or []
-                                logger.info(f"定位: 周边玩家数量={len(area_players)}")
-                                break
-                            logger.info(f"定位: 底图查询返回状态 {resp.status}，尝试备用源")
-                    except Exception as e:
-                        logger.info(f"定位: 底图查询异常: {e}")
-            if not area_players:
-                for p in self._fresh_fullmap_players():
-                    if not isinstance(p, dict):
-                        continue
-                    sid = p.get('ServerId') or p.get('serverId') or p.get('server_id')
-                    if str(sid) != str(server_id or 0):
-                        continue
-                    coords = self._read_map_coordinates(p)
-                    if coords is None:
-                        continue
-                    fx, fy = coords
-                    if not (min(ax, bx) <= fx <= max(ax, bx) and min(by, ay) <= fy <= max(by, ay)):
-                        continue
-                    pid = p.get('MpId') or p.get('mp_id') or p.get('tmpId') or p.get('tmp_id') or p.get('id')
-                    area_players.append({'tmpId': str(pid) if pid is not None else '', 'axisX': fx, 'axisY': fy})
-            normalized_players = []
-            for p in area_players:
-                if not isinstance(p, dict):
-                    continue
-                coords = self._read_map_coordinates(p)
-                if coords is None:
-                    continue
-                axis_x, axis_y = coords
-                pid = p.get('tmpId') or p.get('mpId') or p.get('playerId') or p.get('id')
-                normalized_players.append({
-                    'tmpId': str(pid) if pid is not None else '',
-                    'axisX': axis_x,
-                    'axisY': axis_y
-                })
-            area_players = normalized_players
-            area_players = [p for p in area_players if str(p.get('tmpId')) != str(tmp_id)]
-            area_players.append({'tmpId': str(tmp_id), 'axisX': cx, 'axisY': cy})
+            area_players = await self._get_nearby_location_players(
+                tmp_id, server_id, (cx, cy), (ax, ay, bx, by),
+            )
 
             map_type = 'promods' if int(server_id or 0) in [50, 51] else 'ets'
             default_tile_ets = "https://ets2.online/map/ets2map_161/{z}/{x}/{y}.png"
@@ -297,3 +253,56 @@ class LocationMixin:
         if direction_text:
             msg += f"\n状态: {direction_text}"
         yield event.plain_result(msg)
+
+
+    async def _get_nearby_location_players(self, tmp_id, server_id, center, bounds):
+        cx, cy = center
+        ax, ay, bx, by = bounds
+        area_players = []
+        if self.session and server_id:
+            for api_base in self._api_bases():
+                area_url = f"{api_base}/map/playerList?aAxisX={ax}&aAxisY={ay}&bAxisX={bx}&bAxisY={by}&serverId={server_id}"
+                logger.info(f"定位: 使用底图查询周边玩家 serverId={server_id} center=({cx},{cy}) url={area_url}")
+                try:
+                    async with self.session.get(area_url, timeout=self._cfg_int('api_timeout_seconds', 10)) as resp:
+                        if resp.status == 200:
+                            j = await read_json(resp)
+                            area_players = j.get('data') or []
+                            logger.info(f"定位: 周边玩家数量={len(area_players)}")
+                            break
+                        logger.info(f"定位: 底图查询返回状态 {resp.status}，尝试备用源")
+                except Exception as e:
+                    logger.info(f"定位: 底图查询异常: {e}")
+        if not area_players:
+            for p in self._fresh_fullmap_players():
+                if not isinstance(p, dict):
+                    continue
+                sid = p.get('ServerId') or p.get('serverId') or p.get('server_id')
+                if str(sid) != str(server_id or 0):
+                    continue
+                coords = self._read_map_coordinates(p)
+                if coords is None:
+                    continue
+                fx, fy = coords
+                if not (min(ax, bx) <= fx <= max(ax, bx) and min(by, ay) <= fy <= max(by, ay)):
+                    continue
+                pid = p.get('MpId') or p.get('mp_id') or p.get('tmpId') or p.get('tmp_id') or p.get('id')
+                area_players.append({'tmpId': str(pid) if pid is not None else '', 'axisX': fx, 'axisY': fy})
+        normalized_players = []
+        for p in area_players:
+            if not isinstance(p, dict):
+                continue
+            coords = self._read_map_coordinates(p)
+            if coords is None:
+                continue
+            axis_x, axis_y = coords
+            pid = p.get('tmpId') or p.get('mpId') or p.get('playerId') or p.get('id')
+            normalized_players.append({
+                'tmpId': str(pid) if pid is not None else '',
+                'axisX': axis_x,
+                'axisY': axis_y
+            })
+        area_players = normalized_players
+        area_players = [p for p in area_players if str(p.get('tmpId')) != str(tmp_id)]
+        area_players.append({'tmpId': str(tmp_id), 'axisX': cx, 'axisY': cy})
+        return area_players

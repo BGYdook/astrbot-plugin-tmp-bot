@@ -23,6 +23,63 @@ from .shared import (
 )
 
 
+def _format_player_patronage(player_info: Dict) -> str:
+    def _get_nested(d: Dict, *keys):
+        cur = d
+        for k in keys:
+            if not isinstance(cur, dict):
+                return None
+            cur = cur.get(k)
+        return cur
+
+    is_patron = any([
+        bool(player_info.get('isPatron')),
+        bool(player_info.get('isPatreon')),
+        bool(_get_nested(player_info, 'patreon', 'isPatron')),
+        bool(_get_nested(player_info, 'patreon', 'isPatreon')),
+        bool(_get_nested(player_info, 'patron', 'isPatron')),
+        bool(_get_nested(player_info, 'patron', 'isPatreon')),
+    ])
+
+    def _to_int(val, default=0):
+        try:
+            if val is None:
+                return default
+            if isinstance(val, (int,)):
+                return val
+            if isinstance(val, float):
+                return int(val)
+            s = str(val).strip()
+            if s == "":
+                return default
+            return int(float(s))
+        except Exception:
+            return default
+
+    current_pledge_raw = (
+        _get_nested(player_info, 'patreon', 'currentPledge') or
+        player_info.get('currentPledge') or
+        _get_nested(player_info, 'patron', 'currentPledge') or
+        _get_nested(player_info, 'donation', 'currentPledge') or 0
+    )
+    lifetime_pledge_raw = (
+        _get_nested(player_info, 'patreon', 'lifetimePledge') or
+        player_info.get('lifetimePledge') or
+        _get_nested(player_info, 'patron', 'lifetimePledge') or
+        _get_nested(player_info, 'donation', 'lifetimePledge') or 0
+    )
+
+    current_pledge = (_to_int(current_pledge_raw) // 100) if is_patron else 0
+    lifetime_pledge = (_to_int(lifetime_pledge_raw) // 100) if is_patron else 0
+
+    body = ""
+    if is_patron and lifetime_pledge > 0:
+        if current_pledge > 0:
+            body += f"🎁当前赞助金额: {current_pledge}美元\n"
+        body += f"🎁历史赞助金额: {lifetime_pledge}美元\n"
+    return body
+
+
 class PlayerMixin:
     async def _get_tmp_id_from_steam_id(self, steam_id: str) -> str:
         if not self.session:
@@ -495,70 +552,7 @@ class PlayerMixin:
             if vtc_role:
                 body += f"🚚车队职位: {vtc_role}\n"
 
-        # --- 【核心逻辑】赞助信息 (基于 V2 player 接口字段) ---
-        # 规则：
-        # - isPatron: 是否赞助过（true 为赞助过，false 为未赞助过）
-        # - 仅当 isPatron 为 true 时，才读取 active/currentPledge/lifetimePledge；否则 active=否，金额均为 0
-        # - active: 当前赞助是否有效
-        # - currentPledge: 当前赞助金额（需除以 100）；为 0 则视为“当前未赞助”
-        # - lifetimePledge: 历史赞助金额（需除以 100）
-        # 兼容字段位置：尝试从顶层、patron、donation 三处获取，避免结构差异导致解析失败。
-        def _get_nested(d: Dict, *keys):
-            cur = d
-            for k in keys:
-                if not isinstance(cur, dict):
-                    return None
-                cur = cur.get(k)
-            return cur
-
-        # 兼容 isPatron / isPatreon，兼容容器 patreon / patron
-        is_patron = any([
-            bool(player_info.get('isPatron')),
-            bool(player_info.get('isPatreon')),
-            bool(_get_nested(player_info, 'patreon', 'isPatron')),
-            bool(_get_nested(player_info, 'patreon', 'isPatreon')),
-            bool(_get_nested(player_info, 'patron', 'isPatron')),
-            bool(_get_nested(player_info, 'patron', 'isPatreon')),
-        ])
-
-        def _to_int(val, default=0):
-            try:
-                if val is None:
-                    return default
-                if isinstance(val, (int,)):
-                    return val
-                if isinstance(val, float):
-                    return int(val)
-                s = str(val).strip()
-                if s == "":
-                    return default
-                return int(float(s))
-            except Exception:
-                return default
-
-        # 优先 patreon 容器，其次顶层，再次 patron/donation 容器
-        current_pledge_raw = (
-            _get_nested(player_info, 'patreon', 'currentPledge') or
-            player_info.get('currentPledge') or
-            _get_nested(player_info, 'patron', 'currentPledge') or
-            _get_nested(player_info, 'donation', 'currentPledge') or 0
-        )
-        lifetime_pledge_raw = (
-            _get_nested(player_info, 'patreon', 'lifetimePledge') or
-            player_info.get('lifetimePledge') or
-            _get_nested(player_info, 'patron', 'lifetimePledge') or
-            _get_nested(player_info, 'donation', 'lifetimePledge') or 0
-        )
-
-        # 以“美元”为单位展示，去除小数（整美元）。API金额为分，使用整除 100。
-        current_pledge = (_to_int(current_pledge_raw) // 100) if is_patron else 0
-        lifetime_pledge = (_to_int(lifetime_pledge_raw) // 100) if is_patron else 0
-
-        if is_patron and lifetime_pledge > 0:
-            if current_pledge > 0:
-                body += f"🎁当前赞助金额: {current_pledge}美元\n"
-            body += f"🎁历史赞助金额: {lifetime_pledge}美元\n"
-        # --- 赞助信息结束 ---
+        body += _format_player_patronage(player_info)
 
         # --- 里程信息输出 (不变) ---
         logger.info(f"查询详情: 里程字典 keys={list(stats_info.keys())}, debug={stats_info.get('debug_error')}")
