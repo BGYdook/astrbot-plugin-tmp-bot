@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from enum import Enum
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -71,6 +72,65 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.plugin._match_command(event.message_str, event), "tmpquery")
         event = FakeEvent("定位服务有没有问题 @recipient", [mention])
         self.assertEqual(await collect(self.plugin._on_any_message_dispatch(event)), [])
+
+    async def test_enum_mentions_query_target_binding_with_adjacent_numeric_display(self):
+        class ComponentType(Enum):
+            At = 'at'
+            Plain = 'plain'
+
+        self.plugin._bind_tmp_id('123456', '42', 'Target')
+        self.plugin._bind_tmp_id('sender', '99', 'Sender')
+        for command in ('查询', '查', '定位', '查违规', '历史车队'):
+            for segments in (
+                [SimpleNamespace(type=ComponentType.Plain, text=command),
+                 SimpleNamespace(type=ComponentType.At, qq=123456)],
+                [{'type': 'at', 'data': {'qq': 'bot'}},
+                 {'type': 'text', 'data': {'text': '/' + command}},
+                 {'type': 'at', 'data': {'qq': '123456'}}],
+            ):
+                with self.subTest(command=command, segments=segments):
+                    event = FakeEvent(command + '123456', segments)
+                    self.assertEqual(shared.command_text(event), command)
+                    self.assertEqual(self.plugin._mentioned_user_id(event), '123456')
+                    self.assertIsNotNone(self.plugin._match_command(shared.command_text(event), event))
+                    self.assertEqual(await self.plugin._resolve_tmp_id_for_user_command(event, command), ('42', None))
+
+        event = FakeEvent('查询123456', [
+            SimpleNamespace(type=ComponentType.Plain, text='查询'),
+            SimpleNamespace(type=ComponentType.At, qq=123456),
+        ])
+        with patch.object(self.plugin, '_get_player_info', AsyncMock(side_effect=shared.PlayerNotFoundException('missing'))) as fetch:
+            await collect(self.plugin._on_any_message_dispatch(event))
+            fetch.assert_awaited_once_with('42')
+
+    async def test_all_mention_commands_reach_api_with_target_binding(self):
+        class ComponentType(Enum):
+            At = 'at'
+            Plain = 'plain'
+
+        self.plugin._bind_tmp_id('123456', '42', 'Target')
+        self.plugin._bind_tmp_id('sender', '99', 'Sender')
+        for command in ('查询', '查', '定位', '查违规', '历史车队', '足迹', '足迹 s1', '足迹s2'):
+            for target in ('123456', 'unbound'):
+                with self.subTest(command=command, target=target):
+                    event = FakeEvent(command + '123456', [
+                        SimpleNamespace(type=ComponentType.At, qq='bot'),
+                        SimpleNamespace(type=ComponentType.Plain, text=command),
+                        # Some adapters expose display text on the At component.
+                        SimpleNamespace(type=ComponentType.At, qq=target, text='123456'),
+                    ])
+                    with (
+                        patch.object(self.plugin, '_get_player_info', AsyncMock(side_effect=shared.PlayerNotFoundException('missing'))) as fetch,
+                        patch.object(self.plugin, '_get_player_bans', AsyncMock(return_value=[])),
+                        patch.object(self.plugin, '_get_player_stats', AsyncMock(return_value={})),
+                        patch.object(self.plugin, '_get_online_status', AsyncMock(return_value={})),
+                    ):
+                        replies = await collect(self.plugin._on_any_message_dispatch(event))
+                        self.assertTrue(replies)
+                        if target == '123456':
+                            fetch.assert_awaited_once_with('42')
+                        else:
+                            fetch.assert_not_awaited()
 
     async def test_location_cache_waits_for_first_refresh(self):
         requested = asyncio.Event()
